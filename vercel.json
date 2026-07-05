@@ -1,0 +1,137 @@
+from flask import Flask, request, jsonify, render_template
+import numpy as np
+import joblib
+import onnxruntime as rt
+import os
+
+app = Flask(__name__)
+
+# Paths
+ONNX_PATH = 'model/model.onnx'
+SCALER_PATH = 'model/scaler.pkl'
+ENCODERS_PATH = 'model/label_encoders.pkl'
+FEATURES_PATH = 'model/features.pkl'
+
+# Load preprocessors and ONNX session
+# Using CPU provider for serverless environment
+sess = rt.InferenceSession(ONNX_PATH, providers=['CPUExecutionProvider'])
+scaler = joblib.load(SCALER_PATH)
+label_encoders = joblib.load(ENCODERS_PATH)
+features = joblib.load(FEATURES_PATH)
+
+input_name = sess.get_inputs()[0].name
+label_name = sess.get_outputs()[0].name
+# Some models might have probability as the second output
+prob_name = sess.get_outputs()[1].name if len(sess.get_outputs()) > 1 else None
+
+@app.route('/')
+def home():
+    return render_template('index.html')
+
+@app.route('/predict_page')
+def predict_page():
+    return render_template('predict.html')
+
+@app.route('/dashboard')
+def dashboard():
+    return render_template('dashboard.html')
+
+@app.route('/predict', methods=['POST'])
+def predict():
+    try:
+        data = request.form.to_dict()
+        
+        input_values = []
+        for col in features:
+            val = data.get(col)
+            if col in label_encoders:
+                le = label_encoders[col]
+                try:
+                    val = le.transform([val])[0]
+                except:
+                    val = 0
+            else:
+                try:
+                    val = float(val) if val else 0.0
+                except:
+                    val = 0.0
+            input_values.append(val)
+            
+        # Preprocessing
+        input_array = np.array([input_values], dtype=np.float32)
+        input_scaled = scaler.transform(input_array).astype(np.float32)
+        
+        # ONNX Prediction
+        res = sess.run(None, {input_name: input_scaled})
+        
+        # Extract prediction and probability
+        # Note: ONNX output format depends on the converter
+        # For XGBoost/Sklearn classifiers, res[0] is usually labels, res[1] is probabilities
+        prediction = res[0][0]
+        
+        if prob_name:
+            # Probability is often a list of dictionaries or an array
+            # If it's a list of dicts: [{'0': 0.1, '1': 0.9}]
+            if isinstance(res[1][0], dict):
+                probability = res[1][0].get(1, res[1][0].get('1', 0.5))
+            else:
+                # If it's an array: [[0.1, 0.9]]
+                probability = res[1][0][1]
+        else:
+            probability = 0.5 # Fallback
+            
+        result = "Approved" if int(prediction) == 1 else "Rejected"
+        confidence = round(probability * 100 if int(prediction) == 1 else (1 - probability) * 100, 2)
+        
+        return render_template('result.html', 
+                               result=result, 
+                               confidence=confidence,
+                               data=data)
+    except Exception as e:
+        return jsonify({'error': str(e)})
+
+@app.route('/api/predict', methods=['POST'])
+def api_predict():
+    try:
+        data = request.json
+        input_values = []
+        for col in features:
+            val = data.get(col)
+            if col in label_encoders:
+                le = label_encoders[col]
+                try:
+                    val = le.transform([val])[0]
+                except:
+                    val = 0
+            else:
+                try:
+                    val = float(val) if val else 0.0
+                except:
+                    val = 0.0
+            input_values.append(val)
+            
+        input_array = np.array([input_values], dtype=np.float32)
+        input_scaled = scaler.transform(input_array).astype(np.float32)
+        
+        res = sess.run(None, {input_name: input_scaled})
+        prediction = res[0][0]
+        
+        if prob_name:
+            if isinstance(res[1][0], dict):
+                probability = res[1][0].get(1, res[1][0].get('1', 0.5))
+            else:
+                probability = res[1][0][1]
+        else:
+            probability = 0.5
+            
+        return jsonify({
+            'status': 'success',
+            'prediction': int(prediction),
+            'result': "Approved" if int(prediction) == 1 else "Rejected",
+            'confidence': float(probability)
+        })
+    except Exception as e:
+        return jsonify({'status': 'error', 'message': str(e)})
+
+if __name__ == '__main__':
+    app.run(debug=True, port=5000)

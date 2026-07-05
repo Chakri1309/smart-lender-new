@@ -1,0 +1,6 @@
+flask
+numpy
+onnxruntime
+joblib
+scikit-learn
+gunicorn

@@ -1,0 +1,103 @@
+import pandas as pd
+import numpy as np
+import joblib
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler, LabelEncoder
+from sklearn.tree import DecisionTreeClassifier
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.neighbors import KNeighborsClassifier
+from xgboost import XGBClassifier
+from sklearn.metrics import accuracy_score, classification_report
+
+def generate_data(n_samples=1000):
+    np.random.seed(42)
+    
+    data = {
+        'Gender': np.random.choice(['Male', 'Female'], n_samples),
+        'Married': np.random.choice(['Yes', 'No'], n_samples),
+        'Dependents': np.random.choice(['0', '1', '2', '3+'], n_samples),
+        'Education': np.random.choice(['Graduate', 'Not Graduate'], n_samples),
+        'Self_Employed': np.random.choice(['Yes', 'No'], n_samples),
+        'ApplicantIncome': np.random.randint(2000, 10000, n_samples),
+        'CoapplicantIncome': np.random.randint(0, 5000, n_samples),
+        'LoanAmount': np.random.randint(50, 500, n_samples),
+        'Loan_Amount_Term': np.random.choice([360, 180, 120, 84, 60], n_samples),
+        'Credit_History': np.random.choice([1.0, 0.0], n_samples, p=[0.8, 0.2]),
+        'Property_Area': np.random.choice(['Urban', 'Semiurban', 'Rural'], n_samples),
+    }
+    
+    df = pd.DataFrame(data)
+    
+    # Simple logic for Loan_Status to make it learnable
+    # Approval depends mostly on Credit_History, then Income and LoanAmount
+    score = (df['Credit_History'] * 5) + \
+            (df['ApplicantIncome'] / 2000) + \
+            (df['CoapplicantIncome'] / 2000) - \
+            (df['LoanAmount'] / 100)
+    
+    df['Loan_Status'] = np.where(score > 3.5, 'Y', 'N')
+    return df
+
+def train():
+    print("Generating data...")
+    df = generate_data(2000)
+    
+    # Save raw data for reference
+    df.to_csv('smart_lender/model/loan_data.csv', index=False)
+    
+    # Preprocessing
+    df = df.dropna()
+    
+    categorical_cols = ['Gender', 'Married', 'Dependents', 'Education', 'Self_Employed', 'Property_Area']
+    label_encoders = {}
+    
+    for col in categorical_cols:
+        le = LabelEncoder()
+        df[col] = le.fit_transform(df[col])
+        label_encoders[col] = le
+        
+    df['Loan_Status'] = df['Loan_Status'].map({'Y': 1, 'N': 0})
+    
+    X = df.drop('Loan_Status', axis=1)
+    y = df['Loan_Status']
+    
+    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
+    
+    scaler = StandardScaler()
+    X_train_scaled = scaler.fit_transform(X_train)
+    X_test_scaled = scaler.transform(X_test)
+    
+    models = {
+        'Decision Tree': DecisionTreeClassifier(max_depth=5),
+        'Random Forest': RandomForestClassifier(n_estimators=100),
+        'KNN': KNeighborsClassifier(n_neighbors=5),
+        'XGBoost': XGBClassifier(use_label_encoder=False, eval_metric='logloss')
+    }
+    
+    best_model = None
+    best_accuracy = 0
+    
+    print("\nTraining models...")
+    for name, model in models.items():
+        model.fit(X_train_scaled, y_train)
+        y_pred = model.predict(X_test_scaled)
+        acc = accuracy_score(y_test, y_pred)
+        print(f"{name} Accuracy: {acc:.4f}")
+        
+        if acc > best_accuracy:
+            best_accuracy = acc
+            best_model = model
+            best_model_name = name
+
+    print(f"\nBest Model: {best_model_name} with Accuracy: {best_accuracy:.4f}")
+    
+    # Save the best model, scaler, and encoders
+    joblib.dump(best_model, 'smart_lender/model/best_model.pkl')
+    joblib.dump(scaler, 'smart_lender/model/scaler.pkl')
+    joblib.dump(label_encoders, 'smart_lender/model/label_encoders.pkl')
+    joblib.dump(X.columns.tolist(), 'smart_lender/model/features.pkl')
+    
+    print("Models and preprocessors saved successfully.")
+
+if __name__ == "__main__":
+    train()
